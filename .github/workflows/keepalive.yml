@@ -1,0 +1,63 @@
+name: Render Keepalive
+
+# Pings the BioPulse Ledger API every 5 minutes so the Render free web
+# service (which sleeps after 15 idle minutes) stays awake 24/7.
+# This repo is public on purpose: GitHub Actions minutes are unlimited
+# for public repositories, so no quota is consumed by the 5-minute pings.
+#
+# Target URL: set repository variable RENDER_API_URL if your onrender.com
+# URL differs from the default below.
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: render-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Ping Render health endpoint
+        env:
+          TARGET: ${{ vars.RENDER_API_URL || 'https://biopulse-api.onrender.com' }}
+        run: |
+          URL="${TARGET%/}/health"
+          awake=0
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 "$URL" || true)
+            echo "Attempt $i -> HTTP $code ($URL)"
+            if [ "$code" = "200" ]; then awake=1; break; fi
+            sleep 10
+          done
+          if [ "$awake" = "1" ]; then
+            echo "API is awake."
+          else
+            echo "::warning::Keepalive ping did not return 200 yet (service may be deploying)."
+          fi
+
+      - name: Daily heartbeat commit (prevents 60-day scheduled-workflow disable)
+        run: |
+          today=$(date -u +%F)
+          if [ "$(cat heartbeat.txt 2>/dev/null)" != "$today" ]; then
+            echo "$today" > heartbeat.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add heartbeat.txt
+            git commit -m "heartbeat $today"
+            git push
+          else
+            echo "Heartbeat already updated today."
+          fi
